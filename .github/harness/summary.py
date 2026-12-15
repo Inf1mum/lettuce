@@ -17,7 +17,7 @@ import random
 import statistics
 
 # a time difference only counts as a regression or an improvement beyond this, and only if the interval
-# excludes zero; same-code runs have differed by up to about 4% at 10 forks per side
+# excludes zero; same-code runs differed by up to about 4% with 10 forks per side and 10 iterations each
 THRESHOLD_PERCENT = 3.0
 RESAMPLES = 10000
 SEED = 1  # fixed, so the same results always give the same interval

@@ -32,16 +32,17 @@ on:
         required: false
         default: 'feature/observability'
       forks:
-        description: 'Forks per side (about 20 s per fork per side)'
+        description: 'Forks per side (about 14 s per fork per side)'
         required: false
-        default: '10'
+        default: '15'
 
 permissions:
   # storing runs write their results to the observability-benchmark-results branch
   contents: write
 
 env:
-  FORKS: ${{ inputs.forks || '10' }}
+  # more forks with fewer measured iterations: the variation between forks is the larger one
+  FORKS: ${{ inputs.forks || '15' }}
   JMH_VERSION: '1.36'
 
 jobs:
@@ -129,7 +130,7 @@ jobs:
             if [ $((i % 2)) -eq 1 ]; then order="base cand"; else order="cand base"; fi
             for tree in $order; do
               (cd "$tree" && java -Xmx2G -cp "target/test-classes:target/classes:$(cat jmh-classpath.txt)" \
-                org.openjdk.jmh.Main CommandPathBenchmark -f 1 -wi 10 -w 1 -i 10 -r 1 -bm avgt -tu ns -prof gc \
+                org.openjdk.jmh.Main CommandPathBenchmark -f 1 -wi 10 -w 1 -i 3 -r 1 -bm avgt -tu ns -prof gc \
                 -rf json -rff "../results/$tree-$i.json")
             done
           done
