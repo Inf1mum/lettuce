@@ -44,6 +44,9 @@ env:
   # more forks with fewer measured iterations: the variation between forks is the larger one
   FORKS: ${{ inputs.forks || '15' }}
   JMH_VERSION: '1.36'
+  # flags of every forked benchmark JVM, both sides alike: a fixed, pre-touched heap and an explicit GC.
+  # They replace the benchmark's own @Fork flags, so -XX:-EliminateAllocations is repeated here.
+  JVM_ARGS: '-Xms2G -Xmx2G -XX:+AlwaysPreTouch -XX:+UseParallelGC -XX:-EliminateAllocations'
 
 jobs:
 
@@ -130,7 +133,7 @@ jobs:
             if [ $((i % 2)) -eq 1 ]; then order="base cand"; else order="cand base"; fi
             for tree in $order; do
               (cd "$tree" && java -Xmx2G -cp "target/test-classes:target/classes:$(cat jmh-classpath.txt)" \
-                org.openjdk.jmh.Main CommandPathBenchmark -f 1 -wi 10 -w 1 -i 3 -r 1 -bm avgt -tu ns -prof gc \
+                org.openjdk.jmh.Main CommandPathBenchmark -f 1 -wi 10 -w 1 -i 3 -r 1 -bm avgt -tu ns -prof gc -jvmArgsAppend "$JVM_ARGS" \
                 -rf json -rff "../results/$tree-$i.json")
             done
           done
