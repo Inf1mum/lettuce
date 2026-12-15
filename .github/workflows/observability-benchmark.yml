@@ -3,7 +3,8 @@
 #
 # Measures CommandPathBenchmark (one async GET in memory) on a base and a candidate in one job,
 # alternating one fork at a time, so runner speed affects both sides alike, and writes time and bytes
-# per operation for both sides into the job summary:
+# per operation for both sides into the job summary, with a 95% interval for the time difference and a
+# verdict (see .github/harness/summary.py):
 #   push to feature/observability:  base = main,           candidate = the pushed commit
 #   pull request into it:           base = the PR's base,   candidate = the PR's head
 #   manual run:                     base and candidate as given
@@ -146,9 +147,9 @@ jobs:
           CPU: ${{ steps.machine.outputs.cpu }}
           CORES: ${{ steps.machine.outputs.cores }}
         run: |
-          jq -r -n --slurpfile base <(cat $(ls results/base-*.json | sort -V)) --slurpfile cand <(cat $(ls results/cand-*.json | sort -V)) \
-            --arg baseName "$BASE_NAME" --arg baseSha "$BASE_SHA" --arg candName "$CAND_NAME" --arg candSha "$CAND_SHA" \
-            --arg cpu "$CPU" --arg cores "$CORES" -f harness/.github/harness/summary.jq | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 harness/.github/harness/summary.py --base-dir results \
+            --base-name "$BASE_NAME" --base-sha "$BASE_SHA" --cand-name "$CAND_NAME" --cand-sha "$CAND_SHA" \
+            --cpu "$CPU" --cores "$CORES" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Convert the results for the charts
         if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.base == 'main' && inputs.candidate == 'feature/observability') }}
         env:
