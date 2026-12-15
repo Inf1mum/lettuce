@@ -1,0 +1,177 @@
+# Benchmark gate for the observability feature branch. Lives only on feature/observability and is
+# removed before the branch is merged into main.
+#
+# Measures CommandPathBenchmark (one async GET in memory) on a base and a candidate in one job,
+# alternating one fork at a time, so runner speed affects both sides alike, and writes time and bytes
+# per operation for both sides into the job summary:
+#   push to feature/observability:  base = main,           candidate = the pushed commit
+#   pull request into it:           base = the PR's base,   candidate = the PR's head
+#   manual run:                     base and candidate as given
+# Both sides are built with the same JMH version and run the benchmark copy in .github/harness.
+# Push runs, and manual runs comparing main with feature/observability, also store their results
+# permanently, as charts, on the observability-benchmark-results branch; pull request runs and other
+# manual runs keep only the summary and the artifact.
+name: Observability benchmark
+
+on:
+  push:
+    branches:
+      - feature/observability
+  pull_request:
+    branches:
+      - feature/observability
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base: branch, tag or commit'
+        required: false
+        default: 'main'
+      candidate:
+        description: 'Candidate: branch, tag or commit'
+        required: false
+        default: 'feature/observability'
+      forks:
+        description: 'Forks per side (about 20 s per fork per side)'
+        required: false
+        default: '10'
+
+permissions:
+  # storing runs write their results to the observability-benchmark-results branch
+  contents: write
+
+env:
+  FORKS: ${{ inputs.forks || '10' }}
+  JMH_VERSION: '1.36'
+
+jobs:
+
+  compare:
+    name: CommandPathBenchmark, base vs candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Choose base and candidate
+        id: sides
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          case "$EVENT" in
+            push)
+              echo "base=main"                   >> "$GITHUB_OUTPUT"
+              echo "baseName=main"               >> "$GITHUB_OUTPUT"
+              echo "cand=$GITHUB_SHA"            >> "$GITHUB_OUTPUT"
+              echo "candName=$GITHUB_REF_NAME"   >> "$GITHUB_OUTPUT"
+              echo "candRepo=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT" ;;
+            pull_request)
+              echo "base=$PR_BASE_SHA"           >> "$GITHUB_OUTPUT"
+              echo "baseName=$PR_BASE_REF"       >> "$GITHUB_OUTPUT"
+              echo "cand=$PR_HEAD_SHA"           >> "$GITHUB_OUTPUT"
+              echo "candName=$PR_HEAD_REF"       >> "$GITHUB_OUTPUT"
+              echo "candRepo=$PR_HEAD_REPO"      >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "base=$INPUT_BASE"            >> "$GITHUB_OUTPUT"
+              echo "baseName=$INPUT_BASE"        >> "$GITHUB_OUTPUT"
+              echo "cand=$INPUT_CANDIDATE"       >> "$GITHUB_OUTPUT"
+              echo "candName=$INPUT_CANDIDATE"   >> "$GITHUB_OUTPUT"
+              echo "candRepo=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Check out the harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Check out the base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.sides.outputs.base }}
+          path: base
+      - name: Check out the candidate
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.sides.outputs.candRepo }}
+          ref: ${{ steps.sides.outputs.cand }}
+          path: cand
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          java-version: 8
+          distribution: temurin
+          cache: maven
+          cache-dependency-path: '*/pom.xml'
+      - name: Describe the machine
+        id: machine
+        run: |
+          lscpu
+          echo "cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -1)" >> "$GITHUB_OUTPUT"
+          echo "cores=$(nproc)" >> "$GITHUB_OUTPUT"
+          echo "base=$(git -C base rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "cand=$(git -C cand rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build both sides with the same JMH version and the harness's benchmark
+        run: |
+          for tree in base cand; do
+            perl -0pi -e "s#(<artifactId>jmh-(?:core|generator-annprocess)</artifactId>\s*<version>)[^<]+#\${1}$JMH_VERSION#g" "$tree/pom.xml"
+            cp harness/.github/harness/CommandPathBenchmark.java "$tree/src/test/jmh/io/lettuce/core/protocol/"
+            (cd "$tree" && mvn -q -B -Pjmh test-compile \
+              && mvn -q -B -Pjmh dependency:build-classpath -Dmdep.includeScope=test -Dmdep.outputFile=jmh-classpath.txt)
+            grep -o "jmh-core-[0-9.]*\.jar" "$tree/jmh-classpath.txt"
+          done
+      - name: Run both sides alternately, one fork at a time, swapping who goes first
+        run: |
+          mkdir -p results
+          for i in $(seq 1 "$FORKS"); do
+            if [ $((i % 2)) -eq 1 ]; then order="base cand"; else order="cand base"; fi
+            for tree in $order; do
+              (cd "$tree" && java -Xmx2G -cp "target/test-classes:target/classes:$(cat jmh-classpath.txt)" \
+                org.openjdk.jmh.Main CommandPathBenchmark -f 1 -wi 10 -w 1 -i 10 -r 1 -bm avgt -tu ns -prof gc \
+                -rf json -rff "../results/$tree-$i.json")
+            done
+          done
+      - name: Keep the raw results
+        uses: actions/upload-artifact@v4
+        with:
+          name: observability-benchmark-${{ github.run_id }}
+          path: results/
+      - name: Write the summary
+        env:
+          BASE_NAME: ${{ steps.sides.outputs.baseName }}
+          CAND_NAME: ${{ steps.sides.outputs.candName }}
+          BASE_SHA: ${{ steps.machine.outputs.base }}
+          CAND_SHA: ${{ steps.machine.outputs.cand }}
+          CPU: ${{ steps.machine.outputs.cpu }}
+          CORES: ${{ steps.machine.outputs.cores }}
+        run: |
+          jq -r -n --slurpfile base <(cat $(ls results/base-*.json | sort -V)) --slurpfile cand <(cat $(ls results/cand-*.json | sort -V)) \
+            --arg baseName "$BASE_NAME" --arg baseSha "$BASE_SHA" --arg candName "$CAND_NAME" --arg candSha "$CAND_SHA" \
+            --arg cpu "$CPU" --arg cores "$CORES" -f harness/.github/harness/summary.jq | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Convert the results for the charts
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.base == 'main' && inputs.candidate == 'feature/observability') }}
+        env:
+          BASE_SHA: ${{ steps.machine.outputs.base }}
+          CAND_SHA: ${{ steps.machine.outputs.cand }}
+          CPU: ${{ steps.machine.outputs.cpu }}
+          CORES: ${{ steps.machine.outputs.cores }}
+        run: |
+          jq -n --slurpfile base <(cat $(ls results/base-*.json | sort -V)) --slurpfile cand <(cat $(ls results/cand-*.json | sort -V)) \
+            --arg baseSha "$BASE_SHA" --arg candSha "$CAND_SHA" --arg cpu "$CPU" --arg cores "$CORES" \
+            -f harness/.github/harness/chart-data.jq > chart-data.json
+          cat chart-data.json
+      - name: Store the results on the results branch
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.base == 'main' && inputs.candidate == 'feature/observability') }}
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: 'CommandPathBenchmark'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          tool: 'customSmallerIsBetter'
+          auto-push: true
+          # clone the results branch into the action's own folder: the job's top folder is not a checkout
+          gh-repository: 'github.com/redis/lettuce'
+          gh-pages-branch: 'observability-benchmark-results'
+          benchmark-data-dir-path: '.'
+          output-file-path: chart-data.json
+          fail-on-alert: false
